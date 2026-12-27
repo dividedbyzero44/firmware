@@ -1,320 +1,166 @@
 ![Bruce Main Menu](./media/pictures/bruce_banner.jpg)
 
-# :shark: Bruce
+# Bruce Firmware — Metalio E-Ink4-Plus Port (ESP32-S31)
 
-Bruce is a versatile ESP32 firmware packed with offensive-security tools, built to make Red Team operations fast and portable.
+A hardware-verified port of [**Bruce Firmware**](https://github.com/BruceDevices/firmware) (v1.17 base) to the **Metalio E-Ink4-Plus** (4.7" parallel E-Paper, dual-core RISC-V **ESP32-S31NRV16** @ 320 MHz, 16 MB Flash, 16 MB Octal PSRAM), built using hardware documentation and panel timing references from [CloudZao/Metalio-E-INK4-Plus](https://github.com/CloudZao/Metalio-E-INK4-Plus).
 
-It also supports [M5Stack](https://shop.m5stack.com), [LILYGO](https://lilygo.cc) , [RockBase IoT](https://www.rockbaseiot.com) and [Elecrow](https://www.elecrow.com) products, and works great with the Cardputer, Sticks, M5Cores, T-Decks and T-Embeds.
+---
 
-## :zap: Get Our Official DevKit!
+## Hardware Support Matrix (Verified on Rev V1.4)
 
-# RF REAPER
+| Subsystem | Hardware | Status | Notes |
+|---|---|---|---|
+| **MCU & Memory** | ESP32-S31NRV16 (320 MHz, 16 MB Flash, 16 MB Octal PSRAM) | Supported | ~112 KB free internal heap + ~14.66 MB free PSRAM |
+| **Display** | 4.7" Parallel 8-bit E-Paper (`E0470A14-AF` / `ED047TC2`, 1216×684) | Supported | Native 20 MHz PCLK / 85 Hz EPDiy driver, 2× integer-scaled 608×342 landscape canvas, TPS65185 & SY7636A PMIC auto-detect, high-contrast black-ink UI tone mapping (`VCOM = 1600 mV`) |
+| **Touchscreen** | FT6336U (`0x38`, `INT` on GPIO 5, `RST` on TCA9555 P1.2) | Supported | `G_MODE = 0x00` + falling-edge ISR + 20 ms fallback PSRAM `touch_feed` task; wake-on-touch without swallowed taps; supports Bruce touch zones, tap-to-select lists, grid menu, footer, and on-screen keyboard |
+| **Bezel Virtual Keys** | FT6336U cover keys (`HOME`, `PREV`, `NEXT` @ `rawY ≈ 1600`) | Supported | Short `HOME` = Back, long `HOME` (≥600 ms) = full E-Paper clear/de-ghost refresh, `PREV` / `NEXT` = navigation |
+| **Physical Buttons** | `BOOT` (GPIO 61) + `VOL+`, `VOL-`, `POWER` (TCA9555 Port 1) | Supported | `BOOT` = Select, `VOL+`/`VOL-` = Prev/Next, short `POWER` = Back/Wake, hold `POWER` (≥2.5 s) = clean shutdown pulse train |
+| **Frontlight** | Dual-channel Cool/Warm LEDC PWM (GPIO 6 / GPIO 7, YX6016N) | Supported | **Hard-capped at ≤10% PWM duty (`≤102/1023`)** at compile time and runtime to protect the LED driver |
+| **Wi-Fi** | On-chip Wi-Fi 6 (2.4 GHz STA / AP / WebUI / scans / tools) | Supported | Coexists cleanly with BLE via PSRAM offload |
+| **BLE** | On-chip BLE 5.4 (NimBLE) | Supported | Extended-advertising legacy-PDU shim + PSRAM allocation wrapper for ESP-IDF 6.x `libbt.a` |
+| **MicroSD Storage** | 4-bit SDMMC Slot 0 (CLK 24, CMD 25, D0–D3 20–23) | Supported | Non-destructive: all Bruce configs/writes are isolated inside `/.Bruce/`, `format_if_mount_failed=false` |
+| **Internal Storage** | LittleFS (~11.7 MB partition) | Supported | Full File Manager & WebUI support |
+| **Battery & Charger** | BQ27220 fuel gauge (`0x55`) + CX25601N charger (`0x6B`) | Supported | Live voltage, current, SoC %, and charging status |
+| **RTC** | PCF8563 (`0x51`) | Supported | Shared I2C1 bus (`GPIO 0 / 1`), persistent clock + NTP sync |
+| **GPS / IR / Sub-GHz RF / NRF24 / LoRa / RFID / iButton** | *Not present on Metalio E-Ink4-Plus PCB* | Unsupported (no hardware) | Unconfigured pins default to `GPIO_NUM_NC` (`-1`) with conflict guards so `GPIO 0 / 1` (`I2C1`) can never be clobbered |
 
-**RF REAPER** is our custom PCB devkit, purpose-built for Bruce!
+---
 
-Every major feature works natively, right out of the box. Sub-GHz, NFC/RFID, IR, 2.4GHz(NRF), GPS-ready, and a microSD, all driven by a beefy ESP32-S3 (16MB Flash / 8MB PSRAM). Tons of GPIOs via the AW9523 expander plus Flipper Zero & iButton header compatibility mean you can hack, mod, and build on it endlessly. Want a specific function? Ask us with an issue, we'll check it.
+## Controls & Navigation
 
-👉 **[Buy the RF REAPER and official boards](https://shop.bruce.computer)**
+| Action | Touchscreen | Bezel Keys | Physical Buttons |
+|---|---|---|---|
+| **Previous / Next** | Tap left/right third or `PREV` / `NEXT` footer | `PREV` / `NEXT` | `VOL+` / `VOL-` |
+| **Select / Open** | Tap center icon, `SEL` footer, or tap-twice on list/grid items | — | `BOOT` (GPIO 61) |
+| **Back / Escape** | Tap top-right `[ x ]` (lists) or top-right zone | Short tap `HOME` | Short press `POWER` |
+| **Full E-Paper De-Ghost Refresh** | — | Long hold `HOME` (~600 ms) | — |
+| **Clean Power Off** | Config → Power Off | — | Hold `POWER` (~2.5 s) |
 
-**Check our fully open-source hardware too:** https://bruce.computer/boards
+---
 
-More custom devkit boards coming soon! Stay across our communities!
+## Built-In Hardware Safety Guarantees
 
-## :building_construction: How to install
+- **Frontlight hardware protection:** `BOARD_FRONTLIGHT_MAX_OUTPUT_PERCENT = 10` is enforced with a `static_assert` and runtime clamp (`duty <= 102/1023`), protecting the YX6016N LED driver from over-current damage.
+- **Non-destructive microSD storage:** `BRUCE_SD_DATA_DIR = "/.Bruce"` keeps Bruce config files and self-tests inside `/.Bruce/` with `format_if_mount_failed = false`, leaving existing user files on the SD card untouched.
+- **BQ27220 I2C protection:** I2C scanning uses address-probe-only transactions (no blind register reads) with 10 ms clock-stretch tolerance on shared I2C1 (`GPIO 0 / 1`).
+- **System I2C pin guard:** `iButton`, `IR`, `RF`, and `buzzer` pins default to `GPIO_NUM_NC` (`-1`), and `setup_ibutton()` rejects unset or `sys_i2c`-conflicting pins so `OneWire` can never steal `GPIO 0` (`I2C1 SDA`).
+- **USB stability:** `ANA_SW` (`GPIO 36`) is driven HIGH at boot to keep USB-Serial/JTAG active; `TCA9555 P1.4` (`BT_PA_PWR`) stays HIGH for TPS65185 power rail stability; `MOTOR` and `PA_EN` remain LOW by default.
 
-### The easiest way to install Bruce is using our official Web Flasher!
+---
 
-### Check out: https://bruce.computer/flasher
+## Quick Start: Backup, Build & Flash
 
-Alternatively, you can download the latest binary from releases or actions and flash locally using esptool.py
+### Prerequisites
+
+- Python 3.10–3.12 with PlatformIO (`pip install platformio esptool pyserial`)
+- USB-C cable connected to the Metalio E-Ink4-Plus (enumerates as Espressif USB-Serial/JTAG, `VID:PID = 303A:1001`)
+
+### 1. Back Up Stock 16 MB Flash (Recommended)
+
+Before flashing for the first time, save a full verified backup of your stock firmware:
 
 ```sh
-esptool.py --port /dev/ttyACM0 write_flash 0x00000 Bruce-<device>.bin
+python tools/metalio_eink4_plus/backup_stock_flash.py --port COM5
 ```
 
-**For m5stack devices**
+To restore your stock firmware at any time:
 
-If you already use M5Launcher to manage your m5stack device, you can install it with OTA
+```sh
+python -m esptool --chip esp32s31 --port COM5 --baud 921600 write-flash 0x0 backups/metalio_stock_<timestamp>.bin
+```
 
-Or you can burn it directly from the [m5burner tool](https://docs.m5stack.com/en/download), just search for 'Bruce' (My official builds will be uploaded by "owner" and have photos.) on the device category you want to and click on burn
+### 2. Build Bruce Firmware
 
-## :keyboard: Discord Server
+```sh
+pio run -e metalio-e-ink4-plus
+```
 
-Contact us in our [Discord Server](https://discord.gg/WJ9XF9czVT)!
+This builds both the app image (`.pio/build/metalio-e-ink4-plus/firmware.bin`) and a merged single-file image (`Bruce-metalio-e-ink4-plus.bin`).
 
-## :bookmark_tabs: Wiki
+### 3. Flash to Device
 
-For more information on each function supported by Bruce, [read our wiki here](https://wiki.bruce.computer/).
-Also, [read our FAQ](https://wiki.bruce.computer/faq/)
+**First-time full flash (merged bootloader + partitions + firmware at `0x0`):**
 
-## :computer: List of Features
+```sh
+python -m esptool --chip esp32s31 --port COM5 --baud 921600 --before default-reset --after hard-reset \
+  write-flash -z --flash-mode dio --flash-freq 80m --flash-size 16MB 0x0 Bruce-metalio-e-ink4-plus.bin
+```
 
-<details>
-  <summary><h2>WiFi</h2></summary>
+**Fast incremental app-only update (at `0x10000`):**
 
-- [x] Connect to WiFi
-- [x] WiFi AP
-- [x] Disconnect WiFi
-- [x] [WiFi Atks](https://wiki.bruce.computer/features/wifi/#wifi-atks)
-  - [x] [Beacon Spam](https://wiki.bruce.computer/features/wifi/#beacon-spam)
-  - [x] [Target Atk](https://wiki.bruce.computer/features/wifi/#target-atks)
-    - [x] Information
-    - [x] Target Deauth
-    - [x] EvilPortal + Deauth
-  - [x] Deauth Flood (More than one target)
-- [x] [Wardriving](https://wiki.bruce.computer/features/gps/#wardriving)
-- [x] [TelNet](https://wiki.bruce.computer/features/wifi/#telnet)
-- [x] [SSH](https://wiki.bruce.computer/features/wifi/#ssh)
-- [x] [RAW Sniffer](https://wiki.bruce.computer/features/wifi/#raw-sniffer)
-- [x] [TCP Client](https://wiki.bruce.computer/features/wifi/#client-tcp)
-- [x] [TCP Listener](https://wiki.bruce.computer/features/wifi/#listen-tcp)
-- [x] [Evil Portal](https://wiki.bruce.computer/features/wifi/#evil-portal)
-- [x] [Scan Hosts](https://wiki.bruce.computer/features/wifi/#scan-hosts) (with TCP Port scanning)
-- [x] [Responder](https://wiki.bruce.computer/features/wifi/#responder)
-- [x] [Arp Spoofing](https://wiki.bruce.computer/features/wifi/#arp-spoofing)
-- [x] [Arp Poisoning](https://wiki.bruce.computer/features/wifi/#arp-poisoning)
-- [x] [Wireguard Tunneling](https://wiki.bruce.computer/features/wifi/#wireguard-tunneling)
-- [x] Brucegotchi
-  - [x] Pwnagotchi friend
-  - [x] Pwngrid spam faces & names
-    - [x] [Optional] DoScreen a very long name and face
-    - [x] [Optional] Flood uniq peer identifiers
+```sh
+python -m esptool --chip esp32s31 --port COM5 --baud 921600 --before default-reset --after hard-reset \
+  write-flash -z --flash-mode dio --flash-freq 80m --flash-size 16MB 0x10000 .pio/build/metalio-e-ink4-plus/firmware.bin
+```
 
-</details>
+*(If auto-reset doesn't enter download mode, hold `BOOT` while plugging in USB or resetting.)*
 
-<details>
-  <summary><h2>BLE</h2></summary>
+---
 
-- [x] [BLE Scan](https://wiki.bruce.computer/features/ble/#ble-scan)
-- [x] Bad BLE - Run Ducky scripts, similar to [BadUsb](https://wiki.bruce.computer/features/ble/#badble)
-- [x] BLE Keyboard - Cardputer and T-Deck Only
-- [x] iOS Spam
-- [x] Windows Spam
-- [x] Samsung Spam
-- [x] Android Spam
-- [x] Spam All
-</details>
+## Hardware-in-the-Loop (HIL) Test Suite
 
-<details>
-  <summary><h2>RF</h2></summary>
+Run the 13-check automated verification suite over USB serial:
 
-- [x] Scan/Copy
-- [x] [Custom SubGhz](https://wiki.bruce.computer/features/rf/#replay-payloads-like-flipper)
-- [x] Spectrum
-- [x] Jammer Full (sends a full squared wave into output)
-- [x] Jammer Intermittent (sends PWM signal into output)
-- [x] Config
-  - [x] RF TX Pin
-  - [x] RF RX Pin
-  - [x] RF Module
-    - [x] RF433 T/R M5Stack
-    - [x] [CC1101 (Sub-Ghz)](https://wiki.bruce.computer/features/rf/#cc1101)
-  - [x] RF Frequency
-- [x] Replay
-</details>
+```sh
+python tools/metalio_eink4_plus/test_device.py --port COM5
+```
 
-<details>
-  <summary><h2>RFID</h2></summary>
+Add `--interactive` to walk through live visual, frontlight, touchscreen, bezel-key, and physical-button checks:
 
-- [x] Read tag
-- [x] Read 125kHz
-- [x] Clone tag
-- [x] Write NDEF records
-- [x] Amiibolink
-- [x] Chameleon
-- [x] Write data
-- [x] Erase data
-- [x] Save file
-- [x] Load file
-- [x] Config
-  - [x] [RFID Module](https://wiki.bruce.computer/features/rfid/#supported-modules)
-    - [x] PN532
-    - [x] PN532Killer
-- [ ] Emulate tag
-</details>
+```sh
+python tools/metalio_eink4_plus/test_device.py --port COM5 --interactive
+```
 
-<details>
-  <summary><h2>IR</h2></summary>
+### What the Automated Suite Verifies (13 Checks)
 
-- [x] TV-B-Gone
-- [x] IR Receiver
-- [x] [Custom IR (NEC, NECext, SIRC, SIRC15, SIRC20, Samsung32, RC5, RC5X, RC6)](https://wiki.bruce.computer/features/ir/#replay-payloads-like-flipper)
-- [x] Config - [X] Ir TX Pin - [X] Ir RX Pin
-</details>
+1. `boot_no_crash` — Zero panics, exceptions, or watchdog resets during boot
+2. `chip_and_memory` — ESP32-S31 @ 320 MHz, 16 MB Flash, 16 MB PSRAM, healthy internal heap
+3. `bruce_cli_info` — Bruce serial CLI responsiveness (`info` reports `Metalio E-Ink4-Plus`)
+4. `i2c_bus_devices` — Safe probe-only I2C1 scan (`0x19`, `0x20`, `0x38`, `0x51`, `0x55`, `0x68`, `0x6B`)
+5. `epd_pattern_refresh` — Full 16-gray + corner-marker EPDiy GC16 refresh (`TPS65185` / `SY7636A` `PWR_GOOD`, `err=0`)
+6. `frontlight_pwm_cap` — Frontlight ramp `0 → 50 → 100 → 0%` verifying duty `≤ 102/1023`
+7. `touch_ft6336u_probe` — FT6336U chip ID (`0x64`), firmware rev, `G_MODE = 0`, live `touch_feed` samples with `0` I2C errors
+8. `battery_and_charger` — BQ27220 voltage/current/SoC and CX25601N charger status
+9. `rtc_pcf8563_tick` — PCF8563 RTC seconds advancing across a 2-second interval
+10. `storage_sdmmc_and_littlefs` — Non-destructive microSD R/W strictly in `/.Bruce/selftest/rw_check.txt` + LittleFS mount
+11. `wifi_sta_scan` — Live Wi-Fi AP scan
+12. `ble_nimble_adv` — NimBLE initialization + advertising immediately after Wi-Fi scan (coexistence verification)
+13. `post_suite_stability` — Zero crashes across the entire transcript, followed by restoring the Bruce Main Menu
 
-<details>
-  <summary><h2>FM</h2></summary>
+### On-Device Diagnostic CLI (`metalio_diag`)
 
-- [x] [Broadcast standard](https://wiki.bruce.computer/features/fm/#broadcast-standard)
-- [x] [Broadcast reserved](https://wiki.bruce.computer/features/fm/#broadcast-standard)
-- [x] [Broadcast stop](https://wiki.bruce.computer/features/fm/#broadcast-stop)
-- [ ] [FM Spectrum](https://wiki.bruce.computer/features/fm/#fm-spectrum)
-- [ ] [Hijack Traffic Announcements](https://wiki.bruce.computer/features/fm/#hijack-ta)
-- [ ] [Config](https://wiki.bruce.computer/features/fm/#bookmark_tabs-config)
-</details>
+Connect over USB serial at `115200` baud to run live diagnostics:
 
-<details>
-  <summary><h2>NRF24</h2></summary>
+```text
+metalio_diag status                  # Full JSON hardware telemetry snapshot
+metalio_diag epd_pattern             # Draw 16-gray diagnostic pattern + corner markers
+metalio_diag epd_clear               # Force full GC16 de-ghost refresh
+metalio_diag vcom <1000..2200>       # Live VCOM ink-darkness tuning (default: 1600 mV)
+metalio_diag frontlight <0..100>     # Set frontlight % (hardware-capped at <=10% PWM)
+metalio_diag touch_read              # Live FT6336U registers, IRQ count, and last coords
+metalio_diag input_mon <0|1>         # Stream live touch, bezel, and physical button events
+metalio_diag sd_test                 # Non-destructive R/W test inside /.Bruce/selftest/
+metalio_diag wifi_scan               # Run Wi-Fi STA scan
+metalio_diag ble_test                # Run NimBLE init + advertising test
+```
 
-- [x] [NRF24 Jammer](https://wiki.bruce.computer/features/nrf24/)
-- [x] 2.4G Spectrum
-- [ ] Mousejack
-</details>
+---
 
-<details>
-  <summary><h2>Scripts</h2></summary>
+## Port Architecture & Key Files
 
-- [x] [JavaScript Interpreter](https://wiki.bruce.computer/features/js-interpreter/) [Credits to justinknight93](https://github.com/justinknight93/Doolittle)
-</details>
+- **[boards/metalio-e-ink4-plus/connections.md](boards/metalio-e-ink4-plus/connections.md)** — Full Rev V1.4 GPIO/I2C/TCA9555 pinout and control mapping
+- **[boards/metalio-e-ink4-plus/metalio-e-ink4-plus.ini](boards/metalio-e-ink4-plus/metalio-e-ink4-plus.ini)** — PlatformIO environment (`pioarduino` ESP32-S31 platform, `qio_opi`, 16 MB custom partition table, `USE_EPDIY=1`, `HAS_TOUCH=1`, `USE_SD_MMC=1`, `SD_MMC_4BIT=1`)
+- **[boards/metalio-e-ink4-plus/epdiy_display.cpp](boards/metalio-e-ink4-plus/epdiy_display.cpp)** & **[boards/metalio-e-ink4-plus/epdiy/](boards/metalio-e-ink4-plus/epdiy/)** — PSRAM-backed `Adafruit_GFX` canvas (608×342) driving the 1216×684 parallel EPD at native 20 MHz / 85 Hz with 2× row-doubling, fast RISC-V LUT packing, dark-ink UI tone mapping, and non-blocking dirty-rect flushes
+- **[boards/metalio-e-ink4-plus/interface.cpp](boards/metalio-e-ink4-plus/interface.cpp)** — Unified `shared_i2c_bus` `TwoWire` adapter (`MetalioSysWireAdapter`), FT6336U ISR + PSRAM `touch_feed` driver, TCA9555 keys, frontlight PWM ceiling, BQ27220/CX25601N telemetry, clean power-off, and `metalio_diag` CLI
+- **[boards/metalio-e-ink4-plus/compat_idf6_nimble_adv.c](boards/metalio-e-ink4-plus/compat_idf6_nimble_adv.c)** & **[boards/metalio-e-ink4-plus/link_wraps.py](boards/metalio-e-ink4-plus/link_wraps.py)** — Link-time wrappers adapting ESP-IDF 6.x NimBLE extended advertising (`legacy_pdu=1`) and routing NimBLE heap allocations to PSRAM for stable Wi-Fi + BLE coexistence
+- **[boards/_jsonfiles/esp32s31.json](boards/_jsonfiles/esp32s31.json)** — ESP32-S31 PlatformIO board definition and `pins_arduino.h` target support
 
-<details>
-  <summary><h2>Others</h2></summary>
+---
 
-- [x] Mic Spectrum
-- [x] [QRCodes](https://wiki.bruce.computer/features/others/#qrcodes)
-  - [x] Custom
-  - [x] PIX (Brazil bank transfer system)
-- [x] [SD Card Mngr](https://github.com/pr3y/Bruce/wiki/Others#sd-card-mngr)
-  - [x] View image (jpg)
-  - [x] File Info
-  - [x] [Wigle Upload](https://wiki.bruce.computer/features/gps/#how-to-use-wigle)
-  - [x] Play Audio
-  - [x] View File
-- [x] LittleFS Mngr
-- [x] [WebUI](https://wiki.bruce.computer/controlling-device/webui/)
-  - [x] Server Structure
-  - [x] Html
-  - [x] SDCard Mngr
-  - [x] Spiffs Mngr
-- [x] Megalodon
-- [x] [BADUsb (New features, LittleFS and SDCard)](https://wiki.bruce.computer/features/others/#badusb)
-- [x] USB Keyboard - Cardputer and T-Deck Only
-- [x] [iButton](https://wiki.bruce.computer/features/others/#ibutton)
-- [x] LED Control
-</details>
+## Upstream Bruce Firmware & Acknowledgements
 
-<details>
-  <summary><h2>Wire Tools</h2></summary>
+This repository is a port of **[BruceDevices/firmware](https://github.com/BruceDevices/firmware)** — full documentation for Bruce's Wi-Fi, BLE, WebUI, Files, Scripts, and Clock features is available on the [Bruce Wiki](https://wiki.bruce.computer/) and [Bruce Discord](https://discord.gg/WJ9XF9czVT).
 
-- [x] UART Terminal
-  - [x] Baudrate presets + custom (300..5000000)
-  - [x] Custom RX/TX pins (Config > UART Pins)
-  - [x] Live send/receive terminal
-- [x] I2C Bus
-  - [x] Device scan (0x08-0x77)
-  - [x] Register read/write
-  - [x] 256-byte register dump
-- [x] SPI Bus
-  - [x] JEDEC flash detect
-  - [x] CS-framed HEX console (arbitrary transfers)
-- [x] JTAG Scanner
-  - [x] IDCODE read (TAP reset + DR shift, bit-banged TCK/TMS/TDI/TDO)
-- [x] Multimeter
-  - [x] Continuity: pin <-> pin (A driven LOW, B pulled up) with beeper
-  - [x] Continuity: pin -> GND (internal pull-up) with beeper
-  - [x] Held-pin detection (probe driven by another device, e.g. ADV Grove on CH9329)
-- [x] Serial control: `wire uart|i2c|spi|jtag|cont ...` commands over the serial CLI
-</details>
-
-<details>
-  <summary><h2>Clock</h2></summary>
-
-- [x] RTC Support
-- [x] NTP time adjust
-- [x] Manual adjust
-</details>
-
-<details>
-  <summary><h2>Connect (ESPNOW)</h2></summary>
-
-- [x] Send File
-- [x] Receive File
-- [x] Send Commands
-- [x] Receive Commands
-</details>
-
-<details>
-  <summary><h2>Config</h2></summary>
-
-- [x] Brightness
-- [x] Dim Time
-- [x] Orientation
-- [x] UI Color
-- [x] Boot Sound on/off
-- [x] Clock
-- [x] Sleep
-- [x] Restart
-</details>
-
-## Specific functions per Device, the ones not mentioned here are available to all.
-
-| Device                                                                                                                                                                                      | CC1101 | NRF24 | FM Radio |        PN532         | Mic  | BadUSB | RGB Led | Speaker | Fuel Gauge | LITE_VERSION |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----: | :---: | :------: | :------------------: | :--: | :----: | :-----: | :-----: | :--------: | :----------: |
-| [M5Stack Cardputer](https://shop.m5stack.com/products/m5stack-cardputer-kit-w-m5stamps) (and ADV)                                                                                           |  :ok:  | :ok:  |   :ok:   |         :ok:         | :ok: |  :ok:  |  :ok:   | NS4168  |    :x:     |     :x:      |
-| [M5Stack M5StickC PLUS2](https://shop.m5stack.com/products/m5stickc-plus2-esp32-mini-iot-development-kit)                                                                                   |  :ok:  | :ok:  |   :ok:   |         :ok:         | :ok: | :ok:¹  |   :x:   |  Tone   |    :x:     |     :x:      |
-| [M5Stack M5StickC PLUS](https://shop.m5stack.com/products/m5stickc-plus-esp32-pico-mini-iot-development-kit)                                                                                |  :ok:  | :ok:  |   :ok:   |         :ok:         | :ok: | :ok:¹  |   :x:   |  Tone   |    :x:     |     :x:²     |
-| [M5Stack M5Core BASIC](https://shop.m5stack.com/products/basic-core-iot-development-kit)                                                                                                    |  :ok:  | :ok:  |   :ok:   |         :ok:         | :ok: | :ok:¹  |   :x:   |  Tone   |    :x:     |     :x:      |
-| [M5Stack M5Core2](https://shop.m5stack.com/products/m5stack-core2-esp32-iot-development-kit-v1-1)                                                                                           |  :ok:  | :ok:  |   :ok:   |         :ok:         | :ok: | :ok:¹  |   :x:   |   :x:   |    :x:     |     :x:      |
-| [M5Stack M5CoreS3](https://shop.m5stack.com/products/m5stack-cores3-esp32s3-lotdevelopment-kit)/[SE](https://shop.m5stack.com/products/m5stack-cores3-se-iot-controller-w-o-battery-bottom) |  :ok:  | :ok:  |   :ok:   |         :ok:         | :x:  |  :ok:  |   :x:   |   :x:   |    :x:     |     :x:      |
-| [M5Stack StackChan](https://shop.m5stack.com/products/stackchan-kawaii-co-created-open-source-ai-desktop-robot) (CoreS3 on the robot body)                                                  |  :ok:  | :ok:  |   :ok:   |    ST25R3916 (I2C)   | :x:  |  :ok:  |   :x:   | AW88298 |    :x:     |     :x:      |
-| [JCZN CYD&#x2011;2432S028](https://www.aliexpress.us/item/3256804774970998.html)                                                                                                            |  :ok:  | :ok:  |   :ok:   |         :ok:         | :x:  | :ok:¹  |   :x:   |   :x:   |    :x:     |     :x:²     |
-| [Lilygo T&#x2011;Embed CC1101](https://lilygo.cc/products/t-embed-cc1101)                                                                                                                   |  :ok:  | :ok:  |   :ok:   |         :ok:         | :ok: |  :ok:  |  :ok:   |  :ok:   |    :ok:    |     :x:      |
-| [Lilygo T&#x2011;Embed](https://lilygo.cc/products/t-embed)                                                                                                                                 |  :ok:  | :ok:  |   :ok:   |         :ok:         | :ok: |  :ok:  |  :ok:   |  :ok:   |    :x:     |     :x:      |
-| [Lilygo T-Display-S3](https://lilygo.cc/products/t-display-s3)                                                                                                                              |  :ok:  | :ok:  |   :x:    |         :x:          | :x:  |  :ok:  |   :x:   |   :x:   |    :x:     |     :x:      |
-| [Lilygo T&#x2011;Deck](https://lilygo.cc/products/t-deck) ([and pro](https://lilygo.cc/products/t-deck-plus-1))                                                                             |  :ok:  |  :x:  |   :x:    |         :x:          | :x:  |  :ok:  |   :x:   |   :x:   |    :x:     |     :x:      |
-| [Lilygo T-Watch-S3](https://lilygo.cc/products/t-watch-s3)                                                                                                                                  |  :x:   |  :x:  |   :x:    |         :x:          | :x:  |  :ok:  |   :x:   |   :x:   |    :x:     |     :x:      |
-| [Lilygo T-LoRa Pager](https://lilygo.cc/products/t-lora-pager)                                                                                                                              |  :x:   |  :x:  |   :x:    |         :x:          | :x:  |  :ok:  |   :x:   |   :x:   |    :x:     |     :x:      |
-| [Smoochiee V2](https://www.pcbway.com/project/shareproject/Bruce_PCB_Smoochiee_d6a0284b.html)                                                                                               |  :ok:  | :ok:  |   :x:    |         :ok:         | :x:  |  :ok:  |   :x:   |   :x:   |    :x:     |     :x:      |
-| [ESP32-C5](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32c5/esp32-c5-devkitc-1/user_guide.html)                                                                           |  :ok:  | :ok:  |   :x:    |         :ok:         | :x:  |  :x:   |   :x:   |   :x:   |    :x:     |     :x:      |
-| [Bruce RF Reaper](https://www.elecrow.com/bruce-pcb-rf-reaper.html)                                                                                                                         |  :ok:  | :ok:  |   :x:    | :ok: but w/ ST25R3916 | :x:  |  :ok:  |  :ok:   |   :x:   |    :ok:    |     :x:      |
-| [Elecrow 24B](https://www.elecrow.com/2-4inch-esp32-miner-lcd-display-2pcs-cryptocurrency-solo-miner-with-1000kh-s-hashrate.html)                                                            |  :ok:  | :ok:  |   :ok:   |         :ok:         | :x:  | :ok:¹  |   :x:   |   :x:   |    :x:     |     :x:²     |
-| [Elecrow 3.5"](https://www.elecrow.com/esp-terminal-with-esp32-3-5-inch-parallel-480x320-tft-capacitive-touch-display-rgb-by-chip-ili9488.html)                                                                                                                                                        |  :ok:  | :ok:  |   :ok:   |         :ok:         | :x:  | :ok:¹  |   :x:   |   :x:   |    :x:     |     :x:²     |
-| [NM-CYD-C5 + RF HAT](https://rockbase.shop/products/nm-cyd-c5-colorful)                                                                                                                         |  :ok:  | :ok:  |   :x:    | :ok: | :x:  |  :ok:  |  :ok:   |   :x:   |    :ok:    |     :x:      |
-| [Waveshare ESP32-C5-Touch-LCD-3.5](https://github.com/waveshareteam/ESP32-C5-Touch-LCD-3.5) |  :x:  | :x:  |   :x:    | :ok: | :ok: |  :x:   |  :x:   |  :ok:   |    :ok:    |     :x:      |
-² CYD have a LITE_VERSION version for Launcher Compatibility
-¹ Core, CYD and StickCs Bad-USB: [here](https://wiki.bruce.computer/features/others/#badusb)
-
-_LITE_VERSION_: TelNet, SSH, WireGuard, ScanHosts, RawSniffer, Brucegotchi, BLEBacon, BLEScan and Interpreter are NOT available for M5Launcher Compatibility
-
-## :sparkles: Why and how does it look?
-
-Bruce stems from a keen observation within the community focused on devices like Flipper Zero. While these devices offered a glimpse into the world of offensive security, there was a palpable sense that something more could be achieved without being that overpriced, particularly with the robust and modular hardware ecosystem provided by ESP32 Devices, Lilygo and M5Stack products.
-
-![Bruce Main Menu](./media/pictures/pic1.png)
-![Bruce on M5Core](./media/pictures/core.png)
-![Bruce on Stick](./media/pictures/stick.png)
-![Bruce on CYD](./media/pictures/cyd.png)
-![Bruce on CYD with NM-RF-HAT](./media/pictures/bruce-cyd.png)
-
-Other media can be [found here](./media/).
-
-## :clap: Acknowledgements
-
-- [@bmorcelli](https://github.com/bmorcelli) for new core and a bunch of new features, also porting to many devices!
-- [@IncursioHack](https://github.com/IncursioHack) for adding RF and RFID modules features.
-- [@Luidiblu](https://github.com/Luidiblu) for logo and UI design assistance.
-- [@eadmaster](https://github.com/eadmaster) for adding a lot of features.
-- [@rennancockles](https://github.com/rennancockles) for a lot of RFID code, refactoring and others features.
-- [@7h30th3r0n3](https://github.com/7h30th3r0n3) refactoring and a lot of help with WiFi attacks.
-- [@Tawank](https://github.com/Tawank) refactoring interpreter among many other things
-- [@geo-tp](https://github.com/geo-tp) contributing with lots of PRs and Wire Tools code
-- @pablonymous RF functions to read RAW Data
-- [Smoochiee](https://github.com/smoochiee) for Bruce PCB design.
-- TH3_KR4K3N for Stick cplus extender PCB design.
-- Everyone who contributed in some way to the project, thanks :heart:
-
-Bruce also stands on the shoulders of other great open-source firmware projects,
-which inspired features and code across the project:
-
-- [ESP32Marauder](https://github.com/justcallmekoko/ESP32Marauder) by [@justcallmekoko](https://github.com/justcallmekoko) — WiFi/Bluetooth offensive toolkit.
-- [Launcher](https://github.com/bmorcelli/Launcher) by [@bmorcelli](https://github.com/bmorcelli) — the multi-app launcher/bootloader for the devices.
-- [Evil-M5Project](https://github.com/7h30th3r0n3/Evil-M5Project) by [@7h30th3r0n3](https://github.com/7h30th3r0n3) — WiFi attack suite for M5Stack.
-- [M5Stick-Nemo](https://github.com/n0xa/m5stick-nemo) by [@n0xa](https://github.com/n0xa) — multi-tool firmware for M5Stick devices.
-
-Bruce builds on many free-software libraries, and parts of the RF and NFC/RFID
-modules are derived from other projects. See [THIRD_PARTY.md](./THIRD_PARTY.md)
-for third-party attribution and copyleft-compliance details.
-
-## :construction: Disclaimer
-
-Bruce is a tool for cyber offensive and red team operations, distributed under the terms of the Affero General Public License (AGPL). It is intended for legal and authorized security testing purposes only. Use of this software for any malicious or unauthorized activities is strictly prohibited. By downloading, installing, or using Bruce, you agree to comply with all applicable laws and regulations. This software is provided free of charge, and we do not accept payments for copies or modifications. The developers of Bruce assume no liability for any misuse of the software. Use at your own risk.
+- **Upstream Bruce Firmware:** [BruceDevices/firmware](https://github.com/BruceDevices/firmware) (`@pr3y`, `@bmorcelli`, `@IncursioHack`, `@Luidiblu`, `@eadmaster`, `@rennancockles`, `@7h30th3r0n3`, `@Tawank`, `@geo-tp`, and contributors)
+- **Metalio E-Ink4-Plus Hardware Reference & EPDiy Adaptation:** [CloudZao/Metalio-E-INK4-Plus](https://github.com/CloudZao/Metalio-E-INK4-Plus)
+- **EPDiy E-Paper Driver:** [vroland/epdiy](https://github.com/vroland/epdiy)
